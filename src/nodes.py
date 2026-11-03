@@ -34,6 +34,7 @@ PATCH_KEY = "cyberdelia_negpip_zimage"
 UPSTREAM_PATCH_KEY = "ppm_negpip"
 QWEN_ENCODER = "qwen3_4b"
 KREA2_ENCODER = "qwen3vl_4b"
+MOSS_ENCODER = "qwen35_9b"
 SUPPORTED_ENCODERS = ["clip_g", "clip_l", "t5xxl", "llama", "qwen3_06b"]
 ANIMA_ENCODERS = ["qwen3_06b", "qwen3_06b_base", "qwen_3_06b_base"]
 
@@ -49,7 +50,7 @@ class NegPipPrompt(io.ComfyNode):
             display_name="NegPiP Prompt (Multi-Model)",
             category="conditioning/NegPiP",
             description=(
-                "Patches Z-Image, Krea 2, SD1, SDXL, or Anima and merges "
+                "Patches Z-Image, Krea 2, MOSS-Image/Turbo, SD1, SDXL, or Anima and merges "
                 "positive/negative prompts into NegPiP conditioning."
             ),
             inputs=[
@@ -81,6 +82,11 @@ class NegPipPrompt(io.ComfyNode):
                 "The connected CLIP does not contain Krea 2's qwen3vl_4b encoder. "
                 "Load it with CLIPLoader type 'krea2'."
             )
+        if family == "moss" and not hasattr(clip_model, MOSS_ENCODER):
+            raise ValueError(
+                "The connected CLIP does not contain MOSS's qwen35_9b encoder. "
+                "Load it with CLIPLoader type 'moss_image'."
+            )
         if family == "sd" and not encoders:
             raise ValueError("The connected CLIP has no supported SD1/SDXL text encoder.")
         if family == "anima" and not any(
@@ -90,7 +96,12 @@ class NegPipPrompt(io.ComfyNode):
                 "The connected CLIP does not contain Anima's Qwen3-0.6B text encoder."
             )
 
-        if family == "krea2":
+        if family == "moss":
+            from .negpip_moss import patch_moss_negpip, has_negative_weights, validate_moss_conditioning
+
+            m, c = patch_moss_negpip(model, clip)
+            uses_upstream_patch = False
+        elif family == "krea2":
             # Imported lazily so older ComfyUI installations can still use the
             # other model families without importing the newer Qwen3-VL stack.
             from .negpip_krea2 import (
@@ -105,7 +116,7 @@ class NegPipPrompt(io.ComfyNode):
             c = clip.clone()
             uses_upstream_patch = cls._uses_upstream_patch(m, c)
 
-        if not uses_upstream_patch and family != "krea2":
+        if not uses_upstream_patch and family not in {"krea2", "moss"}:
             if family in {"sd", "anima"}:
                 patch_advanced_encode()
 
@@ -122,6 +133,8 @@ class NegPipPrompt(io.ComfyNode):
             cls._validate_zimage_negpip_conditioning(positive)
         if family == "krea2" and kwargs["negative"].strip():
             validate_krea2_negpip_conditioning(positive)
+        if family == "moss" and has_negative_weights(merged_prompt):
+            validate_moss_conditioning(positive)
         negative = c.encode_from_tokens_scheduled(c.tokenize(""))
 
         return io.NodeOutput(m, positive, negative, merged_prompt)
@@ -134,6 +147,9 @@ class NegPipPrompt(io.ComfyNode):
         krea2_type = getattr(comfy.model_base, "Krea2", None)
         if krea2_type is not None and issubclass(model_type, krea2_type):
             return "krea2"
+        moss_type = getattr(comfy.model_base, "MOSSImage", None)
+        if moss_type is not None and issubclass(model_type, moss_type):
+            return "moss"
         if issubclass(model_type, Anima):
             return "anima"
         if issubclass(model_type, Flux):
@@ -145,7 +161,7 @@ class NegPipPrompt(io.ComfyNode):
             return "sd"
         raise ValueError(
             "Unsupported model architecture: "
-            f"{model_type.__name__}. Supported: Z-Image, Krea 2, SD1, SDXL, and Anima."
+            f"{model_type.__name__}. Supported: Z-Image, Krea 2, native MOSS-Image, SD1, SDXL, and Anima."
         )
 
     @staticmethod

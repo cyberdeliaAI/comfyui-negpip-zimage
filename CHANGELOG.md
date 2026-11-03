@@ -1,5 +1,23 @@
 # Changelog
 
+## 2.2.0
+
+- Added experimental native MOSS-Image / MOSS Turbo support to the existing
+  multi-model node, including Qwen3.5-9B validation and separate negative-span
+  encoding with the native thinking-enabled chat template.
+- Apply signed negative-token magnitudes to attention V projections in main
+  and text-refiner blocks, including split and fused QKV models. Native model
+  forwards, Q/K computations, attention backends and LoRA projections are retained.
+- Carry negative-token data through native extra conditions so it remains
+  active at CFG 1, including CyberMOSS latent-refinement workflows.
+- Isolate call state and avoid double application when a previous prompt's
+  object patches are still loaded on shared model/CLIP objects.
+- Validate missing metadata, incompatible token layouts and unsupported
+  reference-image editing. Preserve positive-only execution for empty negatives.
+- Add CPU tensor/attention tests and the corresponding CI dependency.
+- MOSS checkpoint image quality, compiled execution and third-party quantized
+  backends remain unvalidated; use low negative magnitudes for initial tests.
+
 ## 2.1.2
 
 - Fixed numeric emoticons such as `:3` disappearing from compiled prompts
