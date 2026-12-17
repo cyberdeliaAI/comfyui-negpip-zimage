@@ -1,20 +1,27 @@
 """Small ComfyUI boundary doubles; projection/attention math uses real PyTorch."""
-from contextlib import contextmanager
 import copy
 import importlib
 import sys
 import types
+from contextlib import contextmanager
 from unittest.mock import patch
 
 import torch
 from torch import nn
 
 from src import negpip_moss as moss
+from src.moss_prompt import CHAT_PREFIX, CHAT_SUFFIX
 
 
 class HFTokenizer:
+    is_fast = True
+
     def encode(self, text, add_special_tokens=False):
-        return {moss.CHAT_PREFIX: [1, 2, 3], moss.CHAT_SUFFIX: [4, 5, 6, 7]}[text]
+        return {CHAT_PREFIX: [1, 2, 3], CHAT_SUFFIX: [4, 5, 6, 7]}[text]
+
+    def __call__(self, text, **kwargs):
+        return {"input_ids": [100 + ord(c) for c in text],
+                "offset_mapping": [(i, i + 1) for i in range(len(text))]}
 
 
 class Tokenizer:
@@ -53,7 +60,12 @@ class Patcher:
         return result
 
     def get_model_object(self, key):
-        return getattr(self.model, key)
+        if key in self.object_patches:
+            return self.object_patches[key]
+        obj = self.model
+        for attr in key.split("."):
+            obj = getattr(obj, attr)
+        return obj
 
     def add_object_patch(self, key, value):
         self.object_patches[key] = value
@@ -178,7 +190,14 @@ def comfy_boundary():
     modules["comfy.conds"].CONDRegular = lambda x: ("regular", x)
     modules["comfy.conds"].CONDConstant = lambda x: ("constant", x)
     modules["comfy.patcher_extension"].WrappersMP = types.SimpleNamespace(DIFFUSION_MODEL="diffusion")
-    modules["comfy_api.latest"].io = types.SimpleNamespace(ComfyNode=object, NodeOutput=lambda *args: args)
+    port = types.SimpleNamespace(
+        Input=lambda name, **options: types.SimpleNamespace(id=name, **options),
+        Output=types.SimpleNamespace,
+    )
+    modules["comfy_api.latest"].io = types.SimpleNamespace(
+        ComfyNode=object, NodeOutput=lambda *args: args, Schema=types.SimpleNamespace,
+        Model=port, Clip=port, String=port, Boolean=port, Float=port, Conditioning=port,
+    )
     helpers = {
         "advanced_encode_compat": ["patch_advanced_encode"],
         "cosmos_attention": ["patch_cosmos_attention"],

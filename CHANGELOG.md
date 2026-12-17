@@ -1,5 +1,30 @@
 # Changelog
 
+## 2.4.0
+
+- Add **NegPiP Prompt (MOSS)** for native MOSS-Image and Turbo. Text refiners
+  default to off and Prompt mean defaults to 1.0.
+- Keep the four sockets on **NegPiP Prompt (Multi-Model)** for Z-Image,
+  Krea 2, SD1, SDXL and Anima. MOSS settings now appear only on the MOSS node.
+- Recognize saved MOSS workflows by the connected native CLIP loader and
+  preserve their links and widget values when opening them in ComfyUI.
+  The original node ID still accepts MOSS models and legacy API inputs.
+
+## 2.3.0
+
+- Encode MOSS positive and negative terms together in one native Qwen3.5
+  prompt. Support explicit positive and negative weights at their token
+  positions, including CFG 1 and both fused and split QKV projections.
+- Preserve positive prompt punctuation, line breaks and leading MOSS Layout
+  JSON. Weights can follow the layout without changing captions or text.
+- Apply weights in the main blocks by default. The optional **MOSS text
+  refiners** control also enables weighting in both text-only blocks.
+- Add **MOSS prompt mean** (default 1.0) to scale attention values around
+  the mean of unweighted text tokens. Set it to 0 for scaling around zero.
+- Retain the node ID, required inputs and outputs. Existing MOSS workflows
+  use the new defaults and may produce different results at the same seed.
+  Other model families ignore the new options.
+
 ## 2.2.0
 
 - Added experimental native MOSS-Image / MOSS Turbo support to the existing

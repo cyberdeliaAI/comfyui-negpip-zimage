@@ -2,15 +2,13 @@ from __future__ import annotations
 
 import copy
 from functools import partial
-from typing import Any
-
-import torch
 
 import comfy.conds
 import comfy.model_base
 import comfy.patcher_extension
+import torch
 from comfy.ldm.lumina.model import JointAttention, NextDiT
-from comfy.model_base import Anima, BaseModel, Flux, Lumina2, SDXL, SDXLRefiner
+from comfy.model_base import SDXL, Anima, BaseModel, Flux, Lumina2, SDXLRefiner
 from comfy.model_patcher import ModelPatcher
 from comfy.sd import CLIP
 from comfy_api.latest import io
@@ -39,6 +37,79 @@ SUPPORTED_ENCODERS = ["clip_g", "clip_l", "t5xxl", "llama", "qwen3_06b"]
 ANIMA_ENCODERS = ["qwen3_06b", "qwen3_06b_base", "qwen_3_06b_base"]
 
 
+def _prompt_inputs():
+    return [
+        io.Model.Input("model"),
+        io.Clip.Input("clip"),
+        io.String.Input("positive", force_input=True),
+        io.String.Input("negative", force_input=True),
+    ]
+
+
+def _prompt_outputs():
+    return [
+        io.Model.Output(display_name="patched_model"),
+        io.Conditioning.Output(display_name="positive"),
+        io.Conditioning.Output(display_name="negative"),
+        io.String.Output(display_name="compiled_prompt"),
+    ]
+
+
+def _is_moss(model: ModelPatcher) -> bool:
+    moss_type = getattr(comfy.model_base, "MOSSImage", None)
+    return moss_type is not None and isinstance(model.model, moss_type)
+
+
+def _execute_moss(model, clip, positive, negative, moss_text_refiners=False, moss_prompt_mean=1.0):
+    from .negpip_moss import encode_moss_prompt, patch_moss_negpip
+
+    if not hasattr(getattr(clip, "cond_stage_model", clip.patcher.model), MOSS_ENCODER):
+        raise ValueError(
+            "The connected CLIP does not contain MOSS's qwen35_9b encoder. "
+            "Load it with CLIPLoader type 'moss_image'."
+        )
+    m, c = patch_moss_negpip(model, clip, text_refiners=moss_text_refiners, prompt_mean=moss_prompt_mean)
+    return io.NodeOutput(m, *encode_moss_prompt(c, positive, negative))
+
+
+class MossNegPipPrompt(io.ComfyNode):
+    """Native MOSS-Image and MOSS Turbo, with configurable token weighting."""
+
+    @classmethod
+    def define_schema(cls) -> io.Schema:
+        return io.Schema(
+            node_id="MOSSNegPipPrompt",
+            display_name="NegPiP Prompt (MOSS)",
+            category="conditioning/NegPiP",
+            description=(
+                "Applies positive and negative token weights to native MOSS-Image and MOSS Turbo. "
+                "Use the moss_image CLIP loader with Qwen3.5-9B."
+            ),
+            inputs=[
+                *_prompt_inputs(),
+                io.Boolean.Input(
+                    "moss_text_refiners", display_name="Text refiners", default=False, optional=True,
+                    tooltip="Also apply token weights in both text-refinement blocks.",
+                ),
+                io.Float.Input(
+                    "moss_prompt_mean", display_name="Prompt mean",
+                    default=1.0, min=0.0, max=1.0, step=0.05, optional=True,
+                    tooltip="Scale attention values around the unweighted text mean (1) or zero (0).",
+                ),
+            ],
+            outputs=_prompt_outputs(),
+        )
+
+    @classmethod
+    def execute(cls, **kwargs) -> io.NodeOutput:
+        if not _is_moss(kwargs["model"]):
+            raise ValueError(
+                "NegPiP Prompt (MOSS) requires a native MOSS-Image or MOSS Turbo model. "
+                "Use NegPiP Prompt (Multi-Model) for Z-Image, Krea 2, SD1, SDXL or Anima."
+            )
+        return _execute_moss(**kwargs)
+
+
 class NegPipPrompt(io.ComfyNode):
     """Patch a supported model and encode text as NegPiP conditioning."""
 
@@ -50,21 +121,13 @@ class NegPipPrompt(io.ComfyNode):
             display_name="NegPiP Prompt (Multi-Model)",
             category="conditioning/NegPiP",
             description=(
-                "Patches Z-Image, Krea 2, MOSS-Image/Turbo, SD1, SDXL, or Anima and merges "
-                "positive/negative prompts into NegPiP conditioning."
+                "Patches Z-Image, Krea 2, SD1, SDXL or Anima and merges positive and negative prompts. "
+                "For MOSS-Image or Turbo, use NegPiP Prompt (MOSS)."
             ),
-            inputs=[
-                io.Model.Input("model"),
-                io.Clip.Input("clip"),
-                io.String.Input("positive", force_input=True),
-                io.String.Input("negative", force_input=True),
-            ],
-            outputs=[
-                io.Model.Output(display_name="patched_model"),
-                io.Conditioning.Output(display_name="positive"),
-                io.Conditioning.Output(display_name="negative"),
-                io.String.Output(display_name="compiled_prompt"),
-            ],
+            inputs=_prompt_inputs(),
+            outputs=_prompt_outputs(),
+            # Old API prompts can still send the two v2.3 MOSS settings.
+            accept_all_inputs=True,
         )
 
     @classmethod
@@ -82,11 +145,6 @@ class NegPipPrompt(io.ComfyNode):
                 "The connected CLIP does not contain Krea 2's qwen3vl_4b encoder. "
                 "Load it with CLIPLoader type 'krea2'."
             )
-        if family == "moss" and not hasattr(clip_model, MOSS_ENCODER):
-            raise ValueError(
-                "The connected CLIP does not contain MOSS's qwen35_9b encoder. "
-                "Load it with CLIPLoader type 'moss_image'."
-            )
         if family == "sd" and not encoders:
             raise ValueError("The connected CLIP has no supported SD1/SDXL text encoder.")
         if family == "anima" and not any(
@@ -97,11 +155,13 @@ class NegPipPrompt(io.ComfyNode):
             )
 
         if family == "moss":
-            from .negpip_moss import patch_moss_negpip, has_negative_weights, validate_moss_conditioning
+            # Compatibility for saved workflows and API clients using the old ID.
+            return _execute_moss(
+                model, clip, kwargs["positive"], kwargs["negative"],
+                kwargs.get("moss_text_refiners", False), kwargs.get("moss_prompt_mean", 1.0),
+            )
 
-            m, c = patch_moss_negpip(model, clip)
-            uses_upstream_patch = False
-        elif family == "krea2":
+        if family == "krea2":
             # Imported lazily so older ComfyUI installations can still use the
             # other model families without importing the newer Qwen3-VL stack.
             from .negpip_krea2 import (
@@ -116,7 +176,7 @@ class NegPipPrompt(io.ComfyNode):
             c = clip.clone()
             uses_upstream_patch = cls._uses_upstream_patch(m, c)
 
-        if not uses_upstream_patch and family not in {"krea2", "moss"}:
+        if not uses_upstream_patch and family != "krea2":
             if family in {"sd", "anima"}:
                 patch_advanced_encode()
 
@@ -133,8 +193,6 @@ class NegPipPrompt(io.ComfyNode):
             cls._validate_zimage_negpip_conditioning(positive)
         if family == "krea2" and kwargs["negative"].strip():
             validate_krea2_negpip_conditioning(positive)
-        if family == "moss" and has_negative_weights(merged_prompt):
-            validate_moss_conditioning(positive)
         negative = c.encode_from_tokens_scheduled(c.tokenize(""))
 
         return io.NodeOutput(m, positive, negative, merged_prompt)
@@ -147,8 +205,7 @@ class NegPipPrompt(io.ComfyNode):
         krea2_type = getattr(comfy.model_base, "Krea2", None)
         if krea2_type is not None and issubclass(model_type, krea2_type):
             return "krea2"
-        moss_type = getattr(comfy.model_base, "MOSSImage", None)
-        if moss_type is not None and issubclass(model_type, moss_type):
+        if _is_moss(model):
             return "moss"
         if issubclass(model_type, Anima):
             return "anima"
@@ -316,4 +373,4 @@ class NegPipPrompt(io.ComfyNode):
         clip.patcher.model_options[PATCH_KEY] = True
 
 
-NODES = [NegPipPrompt]
+NODES = [NegPipPrompt, MossNegPipPrompt]

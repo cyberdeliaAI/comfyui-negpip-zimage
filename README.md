@@ -7,10 +7,14 @@
 [![Tests](https://github.com/cyberdeliaAI/comfyui-negpip-zimage/actions/workflows/tests.yml/badge.svg)](https://github.com/cyberdeliaAI/comfyui-negpip-zimage/actions/workflows/tests.yml)
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](LICENSE)
 
-A standalone, single-node NegPiP implementation for **Z-Image**, **Z-Image
-Turbo**, **Krea 2**, **MOSS-Image / MOSS Turbo**, **SD1**, **SDXL**, and **Anima**. The node patches the
-connected model, merges separate positive and negative text strings, and
-returns the conditioning required by a normal ComfyUI sampling workflow.
+One installation adds two nodes under **conditioning → NegPiP**. Both patch
+the connected model and turn separate positive and negative text strings into
+conditioning for a normal ComfyUI sampling workflow.
+
+| Node | Models | Controls |
+| --- | --- | --- |
+| **NegPiP Prompt (Multi-Model)** | Z-Image, Z-Image Turbo, Krea 2, SD1, SDXL and Anima | Four input sockets |
+| **NegPiP Prompt (MOSS)** | Native MOSS-Image, MOSS Turbo and compatible fine-tunes | Same sockets plus Text refiners and Prompt mean |
 
 The package keeps its original Registry/repository name,
 `comfyui-negpip-zimage`, but version 2.x is no longer limited to Z-Image.
@@ -23,7 +27,7 @@ Open a terminal in `ComfyUI/custom_nodes` and run:
 git clone https://github.com/cyberdeliaAI/comfyui-negpip-zimage
 ```
 
-Restart ComfyUI afterwards. No additional Python packages are required beyond
+Restart ComfyUI and reload the browser tab afterwards. No additional Python packages are required beyond
 the dependencies included with an up-to-date ComfyUI installation.
 
 Krea 2 support requires a ComfyUI version that includes the native Krea 2
@@ -31,8 +35,8 @@ model and `krea2` CLIP loader type.
 
 ## Usage
 
-Place **NegPiP Prompt (Multi-Model)** directly after the matching model and
-CLIP loaders. It has four inputs:
+Choose the node for your model from the table above. Place it after the
+matching model and CLIP loaders and connect the four required inputs.
 
 - `model`: the loaded diffusion model;
 - `clip`: the matching text encoder;
@@ -61,8 +65,8 @@ The outputs are:
   guider;
 - positive `CONDITIONING` containing the compiled prompt;
 - empty negative `CONDITIONING` for the existing guider/sampler workflow;
-- `compiled_prompt` as a `STRING`, showing exactly what was sent to the
-  patched text encoder.
+- `compiled_prompt` as a `STRING`, showing the combined text and signed
+  weights before tokenization.
 
 Connect `compiled_prompt` to **Preview Any** to inspect the conversion. The
 negative conditioning is intentionally empty: NegPiP processes negative
@@ -145,15 +149,15 @@ categories can react non-linearly, so start with a strength around `0.25` to
 
 ## MOSS-Image / MOSS Turbo notes
 
-MOSS support is new in 2.2.0 and experimental pending generation tests with a
-real checkpoint. Use ComfyUI's **native MOSS-Image support** and `CLIPLoader`
+MOSS support remains experimental pending image tests with a real checkpoint.
+Use ComfyUI's **native MOSS-Image support** and `CLIPLoader`
 type **`moss_image`**, with its **Qwen3.5-9B** text encoder. The older OpenMOSS
 custom HF loader is not supported by this NegPiP path.
 
 For an SFT checkpoint with an 8-step SFT DMD LoRA:
 
 1. Load the model, apply your model LoRAs including the DMD adapter, then connect
-   the resulting MODEL to **NegPiP Prompt (Multi-Model)**.
+   the resulting MODEL to **NegPiP Prompt (MOSS)**.
 2. Connect the MOSS CLIP loader and separate positive/negative STRING inputs.
 3. Connect `patched_model` and the node's conditioning outputs directly to the
    sampler. For a second latent-refinement pass, use the same patched model and
@@ -168,26 +172,66 @@ Start with a short negative prompt at a low magnitude, for example:
 (watermark, text, jpeg artifacts:0.25)
 ```
 
-The node encodes the positive prompt normally and negative spans separately,
-using MOSS's thinking-enabled chat template. It injects the negative embeddings
-before the template suffix and applies their signed magnitude to attention
-**V** projections in all main blocks and both text-refiner blocks. Both split
-Q/K/V and fused QKV projections are handled. The native attention backend,
-normalization, rotary positions, model LoRAs and other model patches remain in
-the computation. No extra negative diffusion pass is needed at CFG 1; the
-separate negative-span text encodes do add prompt-encoding work and memory use.
+### Prompt weights
 
-Negative magnitude `0` removes that span. Empty negatives keep the native
-positive-only computation. Positive prompt weighting otherwise follows the
-native MOSS tokenizer; this path does not add positive-weight syntax to it.
-Custom chat templates, embedding transforms that discard NegPiP metadata,
-reference-image editing, compiled-model execution and third-party quantization
-backends have not been validated. Reference-image editing is rejected explicitly.
+| Input | Example | Effect |
+| --- | --- | --- |
+| Positive | `a (blue:1.5) mug` | Emphasize blue |
+| Positive | `a mug, (logo:-0.5)` | Suppress logos |
+| Negative | `(logo:0.5)` | Append `(logo:-0.5)` to the positive prompt |
+| Negative | `(logo:0)` | Omit the term |
 
-Checks cover signed V projections, token/template alignment, batches, fused and
-split QKV, model/CLIP cloning, repeated prompts and CFG-1 tensor predictions.
-Passing these checks does not establish image quality or negative-prompt
-effectiveness on a particular SFT/DMD combination.
+Qwen3.5 reads the combined prompt in one pass using the native MOSS chat
+template. The node removes the weight syntax and maps each weight to the
+corresponding tokens. The sampler still gets a separately encoded empty
+negative branch. At CFG 1, the negative terms work through the positive
+conditioning without an extra diffusion pass.
+
+The node applies the signed weights to attention values (V) in the 42 main
+blocks. It supports split Q/K/V and fused QKV projections. Native Q/K
+normalization, rotary positions, attention backends and model LoRAs stay in
+the computation. Use the node's conditioning outputs directly. Re-encoding
+`compiled_prompt` or dropping the conditioning metadata loses the weights.
+
+### MOSS controls
+
+| Control | Default | When to change it |
+| --- | --- | --- |
+| Text refiners | Off | Enable to apply the same weights in the two text-only blocks before the main transformer. Compare the effect at a fixed seed. |
+| Prompt mean | 1.0 | At 1, each block scales V around the mean of unweighted text tokens to help preserve contrast. At 0, it scales around zero. Intermediate values blend the two. |
+
+### Updating existing workflows
+
+- **Multi-Model** keeps its original ID, `ZImageNegPipPrompt`. Krea 2 and
+  the other model families keep their existing connections and behavior.
+- **MOSS** uses `MOSSNegPipPrompt`. When an old prompt node connects to a
+  native CLIPLoader set to `moss_image`, the editor switches it to the MOSS
+  node on load. This also covers standard Reroute and LoraLoader nodes in
+  the CLIP path. Connections and saved 2.3 widget values stay in place.
+  Save the workflow to keep the change.
+- With a custom loader or a dynamic CLIP type, the editor leaves the original
+  node in place. It still runs native MOSS models with default settings.
+  To restore custom settings, replace it with **NegPiP Prompt (MOSS)** and
+  set the two controls before saving.
+- Existing API prompts can keep the old ID and both 2.3 input names,
+  `moss_text_refiners` and `moss_prompt_mean`. Use the new ID for new MOSS
+  prompts. Version 2.2 encoded negative spans separately, so a fixed seed can
+  give a different image after upgrading from that version.
+
+### Layouts and limitations
+
+A leading MOSS Layout JSON object in the positive input passes through
+verbatim, including captions, box coordinates and printable strings such as
+`€2,50`. Put weighted text **after** the object or use the negative input.
+Plain positive prompts keep their original punctuation and line breaks.
+For an unweighted baseline, leave the negative field empty and remove
+explicit inline weights.
+
+Use the native template and text-to-image or latent refinement workflows.
+Reference-image editing is unsupported. Compiled models and third-party
+quantization backends remain unverified. CPU checks verify token alignment
+and attention calculations. Image quality and the best settings depend on
+the actual checkpoint and LoRAs.
 
 ## Compatibility
 
@@ -195,19 +239,16 @@ effectiveness on a particular SFT/DMD combination.
 | --- | --- | --- |
 | Z-Image / Z-Image Turbo | Supported | Lumina2 / NextDiT / Qwen3-4B |
 | Krea 2 | Supported | SingleStreamDiT / Qwen3-VL-4B / 12-layer text fusion |
-| MOSS-Image / MOSS Turbo | Experimental | Native MOSSImage / Qwen3.5-9B / main + text-refiner V projections |
+| MOSS-Image / MOSS Turbo | Experimental | Native MOSSImage / Qwen3.5-9B / main V projections and optional text refiners |
 | SD1 | Supported | paired CLIP embeddings + cross-attention patch |
 | SDXL / SDXL Refiner | Supported | paired CLIP embeddings + cross-attention patch |
 | Anima | Supported | Qwen3-0.6B encoder + internal T5 weight mask + current Cosmos API |
 | Flux | Not supported | upstream marks its NegPiP path as unmaintained |
 
-The original workflow node ID, `ZImageNegPipPrompt`, is retained so workflows
-made with version 1.x continue to load. The visible node name and category are
-now model-neutral.
-
-This package can be installed next to the original ComfyUI-ppm because it has a
-unique node ID and internal patch keys. Do not stack two NegPiP nodes on the
-same model/CLIP branch. If both connected inputs were already patched by
+This package can be installed next to the original ComfyUI-ppm because it has
+unique node IDs and internal patch keys. Do not stack two NegPiP nodes on the
+same model/CLIP branch. MOSS requires inputs without a previous NegPiP patch.
+For Z-Image, Anima and SD models, if both inputs were already patched by
 ComfyUI-ppm's **CLIP NegPip**, this node reuses that patch instead of applying a
 second one.
 
@@ -226,6 +267,12 @@ python -B -m unittest discover -s tests -v
 The MOSS tests use real CPU tensors and small attention models with isolated
 ComfyUI boundary doubles. They do not load checkpoint weights.
 
+Run the workflow migration tests with Node.js 22.12 or newer.
+
+```sh
+node --test tests/test_migration.mjs
+```
+
 ## Credits and license
 
 This implementation is derived from:
@@ -239,5 +286,10 @@ This implementation is derived from:
 - [ComfyUI-NegPipPromptMerge](https://github.com/Deathspike/ComfyUI-NegPipPromptMerge)
   by Deathspike;
 - NegPiP by laksjdjf and hako-mikan.
+
+The MOSS design also draws on the single-pass weighting approach in
+[flyfront/sd-forge-negpip](https://github.com/flyfront/sd-forge-negpip#moss-image-prompt-weighting)
+and the prompt-mean reference, optional text refiners and layout handling in
+[aoleg/neo-krea2-negpip](https://github.com/aoleg/neo-krea2-negpip/blob/main/HOW-IT-WORKS.md).
 
 Released under the GNU Affero General Public License v3. See [LICENSE](LICENSE).

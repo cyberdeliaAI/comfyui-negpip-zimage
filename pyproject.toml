@@ -1,7 +1,7 @@
 [project]
 name = "comfyui-negpip-zimage"
-description = "One-node NegPiP prompting for Z-Image, Krea 2, MOSS-Image/Turbo, SD1, SDXL, and Anima in ComfyUI."
-version = "2.2.0"
+description = "NegPiP Prompt nodes for MOSS-Image/Turbo and for Z-Image, Krea 2, SD1, SDXL and Anima in ComfyUI."
+version = "2.4.0"
 license = { file = "LICENSE" }
 readme = "README.md"
 requires-python = ">=3.10"
@@ -11,5 +11,5 @@ Repository = "https://github.com/cyberdeliaAI/comfyui-negpip-zimage"
 
 [tool.comfy]
 PublisherId = "cyberdelia"
-DisplayName = "NegPiP Prompt (Multi-Model)"
+DisplayName = "NegPiP Prompt (Multi-Model & MOSS)"
 Icon = "https://raw.githubusercontent.com/cyberdeliaAI/comfyui-negpip-zimage/main/assets/icon.png"
